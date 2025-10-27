@@ -1,23 +1,23 @@
-import os
-from sqlalchemy import (
-    create_engine, Column, Integer, BigInteger, String, DECIMAL, Float, DateTime, TIMESTAMP, SmallInteger, ForeignKey, UniqueConstraint, MetaData, Table
-)
-from sqlalchemy.orm import declarative_base
-from sqlalchemy import create_engine
-
-
 from dotenv import load_dotenv
 import os
 
-load_dotenv()  # Loads variables from .env file
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, DECIMAL, Float, DateTime, SmallInteger, ForeignKey, UniqueConstraint
+from sqlalchemy.orm import declarative_base
 
-user = os.getenv("MYSQL_USER")
-pw = os.getenv("MYSQL_PASSWORD")
-host = os.getenv("MYSQL_HOST")
-db   = os.getenv("MYSQL_DB")
+load_dotenv()
 
-engine = create_engine(f"mysql+pymysql://{user}:{pw}@{host}/{db}", echo=True)
+user = os.getenv("AZURE_SQL_USER")
+pw = os.getenv("AZURE_SQL_PASSWORD")
+host = os.getenv("AZURE_SQL_HOST")
+db = os.getenv("AZURE_SQL_DB")
 
+# Use ODBC connection string for Azure SQL
+# pip install pyodbc
+
+driver = "ODBC+Driver+18+for+SQL+Server"  # or the actual driver name installed on your machine
+
+connection_str = f"mssql+pyodbc://{user}:{pw}@{host}:1433/{db}?driver={driver}"
+engine = create_engine(connection_str, echo=True)
 
 Base = declarative_base()
 
@@ -41,8 +41,8 @@ class Sensor(Base):
     status = Column(SmallInteger)  # 1=active, 0=inactive
     installed_at = Column(DateTime)
     decommissioned_at = Column(DateTime)
-    created_at = Column(TIMESTAMP, server_default="CURRENT_TIMESTAMP")
-    updated_at = Column(TIMESTAMP, server_default="CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")
+    created_at = Column(DateTime, server_default="CURRENT_TIMESTAMP")
+    updated_at = Column(DateTime, server_default="CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")
 
 class Variable(Base):
     __tablename__ = "variable"
@@ -59,13 +59,13 @@ class Stream(Base):
     unit_symbol = Column(String(16), nullable=False)
     granularity_s = Column(SmallInteger, nullable=False)
     active = Column(SmallInteger, server_default="1")
-    created_at = Column(TIMESTAMP, server_default="CURRENT_TIMESTAMP")
+    created_at = Column(DateTime, server_default="CURRENT_TIMESTAMP")
     __table_args__ = (UniqueConstraint("sensor_id", "variable_id", "granularity_s"), )
 
 class Observation(Base):
     __tablename__ = "observation"
     stream_id = Column(Integer, ForeignKey("stream.stream_id"), primary_key=True)
-    ts = Column(TIMESTAMP, primary_key=True)  # UTC start time
+    ts = Column(DateTime, primary_key=True)  # UTC start time
     mean_value = Column(Float, nullable=False)
     count_records = Column(SmallInteger)
     quality_flag = Column(SmallInteger)
