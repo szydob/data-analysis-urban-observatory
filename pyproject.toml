@@ -1,0 +1,18 @@
+[project]
+name = "data-analysis-urban-observatory-2025"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+"certifi==2025.10.5",
+"charset-normalizer==3.4.4",
+"greenlet==3.2.4",
+"idna==3.11",
+"pymysql==1.1.2",
+"requests==2.32.5",
+"sqlalchemy==2.0.44",
+"typing-extensions==4.15.0",
+"urllib3==2.5.0",
+"python-dotenv==1.2.1",
+]
