@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
+
 dependencies = [
     "certifi==2025.10.5",
     "charset-normalizer==3.4.4",
@@ -15,5 +16,10 @@ dependencies = [
     "typing-extensions==4.15.0",
     "urllib3==2.5.0",
     "python-dotenv==1.2.1",
-    "pyodbc"
+    "pyodbc",
+    "requests",
+    "pandas",
 ]
+
+[packages]
+"uo-pyfetch" = { url = "https://api.v2.urbanobservatory.ac.uk/lib/uo-pyfetch.tar.gz" }
