@@ -1,6 +1,5 @@
 from dotenv import load_dotenv
 import os
-from urllib.parse import quote_plus
 from sqlalchemy import (
     Boolean,
     create_engine,
