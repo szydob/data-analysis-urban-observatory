@@ -54,19 +54,19 @@ def create_db_engine():
 
 
 def fetch_recent_data(config: dict) -> pd.DataFrame:
-    """Fetch last 15 minutes of data from Urban Observatory API."""
+    """Fetch last hour of data from Urban Observatory API."""
     try:
         import uo_pyfetch
         
         variables = []
         for category, vars_list in config['variables'].items():
             variables.extend(vars_list)
-        
-        print(f"Fetching last 15 minutes for {len(variables)} variables...")
-        
-        # Fetch last 15 minutes (with 5 min buffer for safety)
+
+        print(f"Fetching last hour for {len(variables)} variables...")
+
+        # Fetch last hour (with 5 min buffer for safety)
         sensor_data_df = uo_pyfetch.get_sensor_data(
-            last_n_hours=0.33,  # 20 minutes to be safe
+            last_n_hours=1.05,  # 1 hour to be safe
             variables=variables,
             limit=100000
         )

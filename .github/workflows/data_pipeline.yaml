@@ -33,7 +33,11 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install .[all]
+      
+      - name: Install uo_pyfetch package from URL
+        run: |
+          pip install https://api.v2.urbanobservatory.ac.uk/lib/uo-pyfetch.tar.gz
       
       - name: Run hourly API data pull
         env:
