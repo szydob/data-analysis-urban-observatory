@@ -4,7 +4,7 @@ Used when API is unavailable (502)
 """
 import pandas as pd
 import numpy as np
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Optional
 from tqdm import tqdm
 
