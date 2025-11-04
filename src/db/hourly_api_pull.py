@@ -128,7 +128,6 @@ def ingest_incremental(engine, df: pd.DataFrame):
         new_observations = []
         new_sensors = []
         new_variables = []
-        new_locations = []
         new_sensor_locations = []
         new_sensor_variables = []
         
