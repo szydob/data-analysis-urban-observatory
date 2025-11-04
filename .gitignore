@@ -1,4 +1,19 @@
+# enviromental files
 .env
+.env.local
+
+# temporary files
+*.log
+*.tmp
+
+# data files
+data/
+*.csv
+*.parquet
+
+# Jupyter Notebook checkpoint files
+.ipynb_checkpoints/
+
 .venv/
 __pycache__/
 *.pyc
