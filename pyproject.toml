@@ -1,19 +1,24 @@
 [project]
 name = "data-analysis-urban-observatory-2025"
 version = "0.1.0"
-description = "Add your description here"
+description = "Data pipeline for collecting and analyzing Urban Observatory sensor data using Python, MySQL, SQLAlchemy, and Power BI for Data Analysis Lab 2025"
 readme = "README.md"
 requires-python = ">=3.12"
+
 dependencies = [
-    "certifi==2025.10.5",
-    "charset-normalizer==3.4.4",
-    "greenlet==3.2.4",
-    "idna==3.11",
-    "pymysql==1.1.2",
-    "requests==2.32.5",
-    "sqlalchemy==2.0.44",
-    "typing-extensions==4.15.0",
-    "urllib3==2.5.0",
-    "python-dotenv==1.2.1",
-    "pyodbc"
+    "certifi>=2025.10.5",  # SSL certificates for secure HTTP requests
+    "charset-normalizer>=3.4.4",  # Character encoding normalization
+    "greenlet>=3.2.4",  # Required by SQLAlchemy for asynchronous operations
+    "idna>=3.11",  # Internationalized Domain Names in URLs
+    "pymysql>=1.1.2",  # Alternative to pyodbc for MySQL connections
+    "requests>=2.32.5",  # HTTP library for API requests
+    "sqlalchemy>=2.0.44",  # Object Relational Mapper (ORM) for database interactions
+    "typing-extensions>=4.15.0",  # Backport of Python typing features
+    "urllib3>=2.5.0",  # HTTP client for handling connections
+    "python-dotenv>=1.2.1",  # Manage environment variables from .env files
+    "pyyaml>=6.0",  # YAML file parsing and serialization
+    "tqdm>=4.66.0",  # Progress bar for loops and operations
+    "pyodbc>=5.3.0",  # ODBC driver for connecting to SQL Server
+    "pandas>=2.3.3",  # Data analysis and manipulation library
+    "pytest>=7.4.2",  # Testing framework for Python
 ]

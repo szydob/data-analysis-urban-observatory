@@ -1,0 +1,76 @@
+# Urban Observatory Data Ingestion Configuration
+
+# Data Source Settings
+data_source:
+  use_mock: true  # Set to false to try real API
+  api_fallback_to_mock: true  # If API fails, use mock data
+
+# API Settings
+api:
+  last_n_hours: 7
+  limit: 1000000
+  timeout_seconds: 30
+
+# Mock Data Settings
+mock:
+  n_sensors: 20
+  last_n_hours: 720  # month in hours 30 * 24
+  freq_minutes: 15
+
+# Geographic Bounds (Newcastle area)
+geographic:
+  bbox:
+    min_longitude: -1.652756
+    min_latitude: 54.973377
+    max_longitude: -1.620483
+    max_latitude: 54.983721
+
+# Variables to Fetch/Generate
+variables:
+  vehicles:
+    - "Plates In"
+    - "Plates Out"
+    - "Plates Matching"
+    - "Journey Time"
+  
+  air_quality:
+    - "NO"
+    - "PM 4"
+    - "PM2.5"
+    - "PM1"
+    - "PM10"
+    - "NOx"
+    - "NO2"
+    - "O3"
+    - "Particulate Count"
+    - "CO"
+  
+  weather:
+    - "Visibility"
+    - "Rain"
+    - "Pressure"
+    - "Wind Direction"
+    - "Temperature"
+    - "Wind Speed"
+    - "Humidity"
+  
+  people:
+    - "Walking"
+  
+  noise:
+    - "Sound"
+
+# Database Settings
+database:
+  echo_sql: false  # Set to true for debugging
+  batch_size: 500  # Progress update frequency
+  connection_pool_size: 5
+  connection_pool_timeout: 120  # seconds
+  connection_timeout: 60  # seconds
+  login_timeout: 60  # seconds
+
+# Logging Settings
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+  show_progress: true
+  timestamp_format: "%Y-%m-%d %H:%M:%S"
