@@ -101,6 +101,6 @@ class SensorVariable(Base):
     sensor_id   = Column(Integer, ForeignKey("sensor.sensor_id"), primary_key=True, nullable=False)
     variable_id = Column(Integer, ForeignKey("variable.variable_id"), primary_key=True, nullable=False)
 
-# Create tables - only once TODO
+# Create tables - uncomment to run - it shall be ran only once to create the tables in the database (At this stage they are already created)
 # Base.metadata.create_all(engine_created)
 # print("All tables created successfully!")
