@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 from sqlalchemy.orm import Session
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from dotenv import load_dotenv
 
 from db_creation.db_creation import Sensor, Variable, Location, Observation, SensorVariable, SensorLocation
