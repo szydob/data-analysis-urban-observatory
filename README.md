@@ -88,7 +88,7 @@ python src/db/hourly_api_pull.py
 
 ### Generating Mock Data
 
-You can generate mock data for testing purposes or if API isnt operational by using `generate_mock_sensor_data` from `mock_data_ingestion.py`
+You can generate mock data for testing purposes or if API isn't operational by using `generate_mock_sensor_data` from `mock_data_ingestion.py`
 
 ## GitHub Actions
 
