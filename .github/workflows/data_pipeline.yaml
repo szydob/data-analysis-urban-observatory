@@ -21,18 +21,16 @@ jobs:
           cache: 'pip'
 
       - name: Set up Azure CLI
-        uses: azure/setup-azurecli@v1
+        uses: azure/azure-cli-action@v1
 
       - name: Log in to Azure
         uses: azure/login@v1
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}  # Azure Service Principal credentials stored in GitHub secrets
 
-      # Ping database to wake it up if it's in "paused" state
       - name: Ping Azure SQL Database to wake it up
         run: |
           echo "Pinging database to wake it up..."
-          # Próba połączenia z bazą i wykonanie zapytania testowego
           until az sql db query --resource-group ${{ secrets.AZURE_RESOURCE_GROUP }} --server ${{ secrets.AZURE_SQL_SERVER_NAME }} --name ${{ secrets.AZURE_SQL_DB }} --query "SELECT 1"; do
             echo "Database not responsive yet, retrying..."
             sleep 10
