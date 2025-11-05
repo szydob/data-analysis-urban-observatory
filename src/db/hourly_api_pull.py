@@ -72,7 +72,7 @@ def fetch_recent_data(config: dict) -> pd.DataFrame:
         print("Using uo_pyfetch library...")
         
         kwargs = {
-            'last_n_hours': 1.1,  # Slightly more than 1 hour to ensure no gaps
+            'last_n_hours': 1,  # Slightly more than 1 hour to ensure no gaps
             'variables': variables if variables else None,
             'limit': -1  # unlimited
         }
@@ -106,7 +106,7 @@ def fetch_recent_data(config: dict) -> pd.DataFrame:
     base_url = "https://api.v2.urbanobservatory.ac.uk/sensors/data/json"
     
     params = {
-        'last_n_hours': 1.1,
+        'last_n_hours': 1,
         'limit': api_config.get('page_size', 10000),
         'offset': 0
     }
