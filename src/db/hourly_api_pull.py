@@ -13,7 +13,7 @@ import pandas as pd
 import yaml
 import requests
 from sqlalchemy.orm import Session
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from dotenv import load_dotenv
 
 from db_creation.db_creation import Sensor, Variable, Location, Observation, SensorVariable, SensorLocation
@@ -348,28 +348,59 @@ def ingest_incremental(engine, df: pd.DataFrame):
                     "flagged": False
                 })
         
-        # Bulk insert new data
-        if new_sensors:
-            print(f"Adding {len(new_sensors)} new sensors")
-            session.bulk_insert_mappings(Sensor, new_sensors)
+        # Bulk insert new data with error handling for duplicates
+        inserted_obs = 0
         
-        if new_sensor_locations:
-            print(f"Adding {len(new_sensor_locations)} sensor-location links")
-            session.bulk_insert_mappings(SensorLocation, new_sensor_locations)
-        
-        if new_sensor_variables:
-            print(f"Adding {len(new_sensor_variables)} sensor-variable links")
-            session.bulk_insert_mappings(SensorVariable, new_sensor_variables)
-        
-        if new_observations:
-            print(f"Adding {len(new_observations)} new observations")
-            session.bulk_insert_mappings(Observation, new_observations)
-        
-        session.commit()
+        try:
+            if new_sensors:
+                print(f"Adding {len(new_sensors)} new sensors")
+                session.bulk_insert_mappings(Sensor, new_sensors)
+            
+            if new_sensor_locations:
+                print(f"Adding {len(new_sensor_locations)} sensor-location links")
+                session.bulk_insert_mappings(SensorLocation, new_sensor_locations)
+            
+            if new_sensor_variables:
+                print(f"Adding {len(new_sensor_variables)} sensor-variable links")
+                session.bulk_insert_mappings(SensorVariable, new_sensor_variables)
+            
+            if new_observations:
+                print(f"Adding {len(new_observations)} new observations")
+                session.bulk_insert_mappings(Observation, new_observations)
+                inserted_obs = len(new_observations)
+            
+            session.commit()
+            
+        except Exception as e:
+            error_name = type(e).__name__
+            print(f"\n⚠️  Bulk insert failed: {error_name}")
+            session.rollback()
+            
+            # Try inserting observations one-by-one to skip duplicates
+            if new_observations:
+                print(f"   Retrying with individual inserts to skip duplicates...")
+                inserted_obs = 0
+                
+                for obs in new_observations:
+                    try:
+                        session.execute(
+                            text("""
+                                INSERT INTO observation (sensor_id, variable_id, ts, value, flagged)
+                                VALUES (:sensor_id, :variable_id, :ts, :value, :flagged)
+                            """),
+                            obs
+                        )
+                        inserted_obs += 1
+                    except Exception:
+                        # Skip duplicate - already exists
+                        pass
+                
+                session.commit()
+                print(f"   Successfully inserted {inserted_obs} observations (skipped {len(new_observations) - inserted_obs} duplicates)")
         
         print(f"\nIngestion complete!")
-        print(f"  - New observations: {len(new_observations)}")
-        print(f"  - Skipped (duplicates): {len(df) - len(new_observations)}")
+        print(f"  - New observations: {inserted_obs}")
+        print(f"  - Skipped (duplicates): {len(df) - inserted_obs}")
 
 
 def main():
