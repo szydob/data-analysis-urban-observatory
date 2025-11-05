@@ -257,16 +257,33 @@ def ingest_incremental(engine, df: pd.DataFrame):
         new_sensor_variables = []
         
         for _, row in df.iterrows():
-            sid = int(row["Raw_ID"])
+            # Handle Raw_ID (can be string or int)
+            raw_id = row["Raw_ID"]
+            try:
+                sid = int(raw_id)
+            except (ValueError, TypeError):
+                # Hash string IDs to 32-bit integers
+                sid = hash(str(raw_id)) % (2**31)
             sname = str(row["Sensor_Name"]).strip() or f"sensor_{sid}"
             var_code = str(row["Variable"]).strip()
             var_name = str(row.get("Variable_Name", var_code))
             var_units = str(row.get("Variable_Units", ""))
             var_theme = str(row.get("Variable_Theme", ""))
             
-            lon = float(row["Longitude"])
-            lat = float(row["Latitude"])
-            elev = float(row.get("Ground_Elevation", 0))
+            # Handle location - skip if missing
+            try:
+                lon = float(row["Longitude"])
+                lat = float(row["Latitude"])
+                elev = float(row.get("Ground_Elevation", 0))
+            except (ValueError, TypeError):
+                continue  # Skip records with invalid coordinates
+            
+            # Skip if NaN
+            if pd.isna(lon) or pd.isna(lat):
+                continue
+            
+            if pd.isna(elev):
+                elev = 0.0
             
             # Add location if new
             loc_key = (lon, lat, elev)
