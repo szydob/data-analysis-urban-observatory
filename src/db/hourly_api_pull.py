@@ -192,7 +192,15 @@ def fetch_recent_data(config: dict) -> pd.DataFrame:
         })
     
     df = pd.DataFrame(rows)
-    print(f"Fetched {len(df)} total records")
+    
+    # Filter to only desired variables if specified
+    if variables and not df.empty:
+        before_filter = len(df)
+        df = df[df['Variable'].isin(variables)]
+        print(f"Fetched {len(df)} records (filtered from {before_filter})")
+    else:
+        print(f"Fetched {len(df)} total records")
+    
     return df
 
 
