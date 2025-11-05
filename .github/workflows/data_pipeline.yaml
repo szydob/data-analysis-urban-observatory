@@ -20,11 +20,6 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
-          
-      - name: Start Azure SQL Database
-        run: |
-          # Startowanie bazy danych
-          az sql db start --resource-group ${{ secrets.AZURE_RESOURCE_GROUP }} --server ${{ secrets.AZURE_SQL_SERVER_NAME }} --name ${{ secrets.AZURE_SQL_DB }}
 
       - name: Wait for Database to start
         run: |
