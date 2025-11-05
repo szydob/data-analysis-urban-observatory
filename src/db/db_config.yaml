@@ -2,32 +2,46 @@
 
 # Data Source Settings
 data_source:
-  use_mock: true  # Set to false to try real API
+  use_mock: false  # Set to true to use mock data instead of API
   api_fallback_to_mock: true  # If API fails, use mock data
+  save_intermediate_csv: false  # Save fetched data to CSV before ingestion (for debugging)
 
 # API Settings
 api:
-  last_n_hours: 7
-  limit: 1000000
-  timeout_seconds: 30
-
-# Mock Data Settings
-mock:
-  n_sensors: 20
-  last_n_hours: 720  # month in hours 30 * 24
-  freq_minutes: 15
-
-# Geographic Bounds (Newcastle area)
-geographic:
+  # Time range options (use one or the other, not both):
+  # last_n_hours: 720  # Last 30 days = 30 * 24 = 720 hours
+  last_n_days: 7  # Start with 7 days to avoid timeout
+  
+  # Pagination settings
+  page_size: 100000  # Records per page (API default is 1000, max varies by endpoint)
+  max_total_records: -1  # -1 = unlimited, or set a number to limit total records
+  
+  # Connection settings
+  timeout_seconds: 60
+  max_retries: 3
+  retry_delay_seconds: 5
+  
+  # Geographic filtering
+  use_bbox: false  # Set to true to filter by bounding box
   bbox:
+    # Newcastle area coordinates (only used if use_bbox is true)
     min_longitude: -1.652756
     min_latitude: 54.973377
     max_longitude: -1.620483
     max_latitude: 54.983721
 
+# Mock Data Settings (fallback)
+mock:
+  n_sensors: 20
+  last_n_hours: 720  # 30 days in hours
+  freq_minutes: 15
+
 # Variables to Fetch/Generate
+# Note: Empty dict {} means fetch ALL variables from API (no filtering)
+# To filter specific variables, uncomment below and list exact names from API
+# Excluded: Water Level, Relative Water Level (not needed)
 variables:
-  vehicles:
+  traffic:
     - "Plates In"
     - "Plates Out"
     - "Plates Matching"
@@ -42,7 +56,7 @@ variables:
     - "NOx"
     - "NO2"
     - "O3"
-    - "Particulate Count"
+    - "Particle Count"
     - "CO"
   
   weather:

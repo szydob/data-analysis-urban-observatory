@@ -7,9 +7,11 @@ Designed to run as a cron job or GitHub Actions workflow
 import os
 from datetime import datetime
 from pathlib import Path
+import uo_pyfetch
 
 import pandas as pd
 import yaml
+import requests
 from sqlalchemy.orm import Session
 from sqlalchemy import create_engine
 from dotenv import load_dotenv
@@ -54,29 +56,135 @@ def create_db_engine():
 
 
 def fetch_recent_data(config: dict) -> pd.DataFrame:
-    """Fetch last hour of data from Urban Observatory API."""
+    """Fetch last hour of data from Urban Observatory API (using uo_pyfetch if available)."""
+    api_config = config['api']
+    variables = []
+    vars_config = config.get('variables', {})
+    if vars_config and isinstance(vars_config, dict):
+        for category, vars_list in vars_config.items():
+            if isinstance(vars_list, list):
+                variables.extend(vars_list)
+
+    print(f"Fetching last hour for {len(variables) if variables else 'ALL'} variables...")
+    
+    # Try uo_pyfetch first
     try:
-        import uo_pyfetch
+        print("Using uo_pyfetch library...")
         
-        variables = []
-        for category, vars_list in config['variables'].items():
-            variables.extend(vars_list)
-
-        print(f"Fetching last hour for {len(variables)} variables...")
-
-        # Fetch last hour (with 5 min buffer for safety)
-        sensor_data_df = uo_pyfetch.get_sensor_data(
-            last_n_hours=1.05,  # 1 hour to be safe
-            variables=variables,
-            limit=100000
-        )
+        kwargs = {
+            'last_n_hours': 1.1,  # Slightly more than 1 hour to ensure no gaps
+            'variables': variables if variables else None,
+            'limit': -1  # unlimited
+        }
         
-        print(f"Fetched {len(sensor_data_df)} records")
-        return sensor_data_df
+        # Add bounding box if enabled
+        if api_config.get('use_bbox', False):
+            bbox = api_config['bbox']
+            kwargs['bbox'] = [
+                bbox['min_longitude'],
+                bbox['min_latitude'],
+                bbox['max_longitude'],
+                bbox['max_latitude']
+            ]
         
+        df = uo_pyfetch.get_sensor_data(**kwargs)
+        
+        if isinstance(df, pd.DataFrame) and not df.empty:
+            print(f"Fetched {len(df)} records")
+            return df
+        else:
+            print("uo_pyfetch returned no data")
+            return pd.DataFrame()
+            
+    except ImportError:
+        print("uo_pyfetch not installed, falling back to direct API...")
     except Exception as e:
-        print(f"API fetch failed: {type(e).__name__}: {str(e)}")
+        print(f"uo_pyfetch failed: {type(e).__name__}: {str(e)}")
+        print("Falling back to direct API...")
+    
+    # Fallback to direct requests API
+    base_url = "https://api.v2.urbanobservatory.ac.uk/sensors/data/json"
+    
+    params = {
+        'last_n_hours': 1.1,
+        'limit': api_config.get('page_size', 10000),
+        'offset': 0
+    }
+    
+    if variables:
+        params['variables'] = ','.join(variables)
+    
+    if api_config.get('use_bbox', False):
+        bbox = api_config['bbox']
+        params['bbox_p1_x'] = bbox['min_longitude']
+        params['bbox_p1_y'] = bbox['min_latitude']
+        params['bbox_p2_x'] = bbox['max_longitude']
+        params['bbox_p2_y'] = bbox['max_latitude']
+    
+    all_readings = []
+    sensor_metadata = {}
+    page_num = 0
+    
+    while True:
+        try:
+            page_num += 1
+            response = requests.get(
+                base_url,
+                params=params,
+                timeout=api_config.get('timeout_seconds', 60)
+            )
+            response.raise_for_status()
+            
+            data = response.json()
+            readings = data.get('Readings', [])
+            sensors = data.get('Sensors', {})
+            pagination = data.get('Pagination', {})
+            
+            if not readings:
+                break
+            
+            all_readings.extend(readings)
+            sensor_metadata.update(sensors)
+            
+            print(f"  Page {page_num}: {len(readings)} readings (total: {len(all_readings)})")
+            
+            if not pagination.get('Next', False):
+                break
+            
+            params['offset'] += params['limit']
+            
+        except Exception as e:
+            print(f"API fetch failed: {type(e).__name__}: {str(e)}")
+            return pd.DataFrame()
+    
+    if not all_readings:
+        print("No new data from API")
         return pd.DataFrame()
+    
+    # Convert to DataFrame
+    rows = []
+    for reading in all_readings:
+        sensor_name = reading.get('Sensor_Name', '')
+        sensor_info = sensor_metadata.get(sensor_name, {})
+        
+        rows.append({
+            'Sensor_Name': sensor_name,
+            'Raw_ID': sensor_info.get('Raw_ID', sensor_name),
+            'Variable': reading.get('Variable', ''),
+            'Value': reading.get('Value'),
+            'Timestamp': reading.get('Timestamp'),
+            'Flagged': reading.get('Flagged', False),
+            'Longitude': sensor_info.get('Sensor_Centroid_Longitude'),
+            'Latitude': sensor_info.get('Sensor_Centroid_Latitude'),
+            'Ground_Elevation': sensor_info.get('Ground_Height_Above_Sea_Level'),
+            'Variable_Name': reading.get('Variable'),
+            'Variable_Units': '',
+            'Variable_Theme': ''
+        })
+    
+    df = pd.DataFrame(rows)
+    print(f"Fetched {len(df)} total records")
+    return df
 
 
 def ingest_incremental(engine, df: pd.DataFrame):

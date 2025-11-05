@@ -5,15 +5,18 @@ Fetches sensor data (API or mock) and loads it into Azure SQL Database
 
 import os
 from datetime import datetime
+import argparse
 from typing import Dict, Set, Tuple, List
 from pathlib import Path
 
 import pandas as pd
 import yaml
+import requests
 from tqdm import tqdm
 from sqlalchemy.orm import Session
 from sqlalchemy import create_engine, text
 from dotenv import load_dotenv
+import uo_pyfetch
 
 from db_creation.db_creation import Sensor, Variable, Location, Observation, SensorVariable, SensorLocation
 from mock_data_gen import generate_mock_sensor_data
@@ -53,31 +56,285 @@ def load_config(config_path: str = None) -> dict:
 
 
 def get_variables_list(config: dict) -> List[str]:
-    """Extract flat list of all variables from config."""
+    """Extract flat list of all variables from config. Returns empty list if variables is empty dict."""
     variables = []
-    for category, vars_list in config['variables'].items():
-        variables.extend(vars_list)
+    vars_config = config.get('variables', {})
+    if vars_config and isinstance(vars_config, dict):
+        for category, vars_list in vars_config.items():
+            if isinstance(vars_list, list):
+                variables.extend(vars_list)
     return variables
-
-
-def get_bbox(config: dict) -> List[float]:
-    """Extract bounding box as [min_lon, min_lat, max_lon, max_lat]."""
-    bbox_config = config['geographic']['bbox']
-    return [
-        bbox_config['min_longitude'],
-        bbox_config['min_latitude'],
-        bbox_config['max_longitude'],
-        bbox_config['max_latitude']
-    ]
 
 
 # ============================================================================
 # DATA FETCHING
 # ============================================================================
 
+def fetch_and_ingest_streaming(config: dict, engine):
+    """
+    Fetch sensor data from API page by page and ingest directly into database.
+    Streaming approach - more efficient for large datasets.
+    
+    Args:
+        config: Configuration dictionary
+        engine: SQLAlchemy engine
+    """
+    api_config = config['api']
+    variables = get_variables_list(config)
+    
+    base_url = "https://api.v2.urbanobservatory.ac.uk/sensors/data/json"
+    
+    # Build query parameters
+    params = {
+        'limit': api_config.get('page_size', 10000),
+        'offset': 0
+    }
+    
+    # Add time range
+    if 'last_n_hours' in api_config and api_config['last_n_hours']:
+        params['last_n_hours'] = api_config['last_n_hours']
+    elif 'last_n_days' in api_config and api_config['last_n_days']:
+        params['last_n_days'] = api_config['last_n_days']
+    
+    # Add variables if specified
+    if variables:
+        params['variables'] = ','.join(variables)
+    
+    # Add bounding box if enabled
+    if api_config.get('use_bbox', False):
+        bbox = api_config['bbox']
+        params['bbox_p1_x'] = bbox['min_longitude']
+        params['bbox_p1_y'] = bbox['min_latitude']
+        params['bbox_p2_x'] = bbox['max_longitude']
+        params['bbox_p2_y'] = bbox['max_latitude']
+    
+    total_fetched = 0
+    total_ingested = 0
+    page_num = 0
+    max_total = api_config.get('max_total_records')
+    
+    print(f"Fetching and ingesting data from Urban Observatory API (streaming mode)...")
+    print(f"  - Variables: {len(variables) if variables else 'ALL'}")
+    time_info = f"last_{params.get('last_n_hours', params.get('last_n_days', 'N/A'))}"
+    time_unit = 'hours' if 'last_n_hours' in params else 'days'
+    print(f"  - Time range: {time_info} {time_unit}")
+    print(f"  - Using bbox: {api_config.get('use_bbox', False)}")
+    print(f"  - Max records: {'Unlimited' if max_total is None or max_total == -1 else max_total}")
+    print()
+    
+    while True:
+        try:
+            page_num += 1
+            print(f"Page {page_num}: Fetching (offset: {params['offset']})...", end=" ", flush=True)
+            
+            response = requests.get(
+                base_url,
+                params=params,
+                timeout=api_config.get('timeout_seconds', 60)
+            )
+            response.raise_for_status()
+            
+            data = response.json()
+            readings = data.get('Readings', [])
+            sensors = data.get('Sensors', {})
+            pagination = data.get('Pagination', {})
+            
+            if not readings:
+                print("No more data")
+                break
+            
+            total_fetched += len(readings)
+            print(f"got {len(readings)} records. Converting...", end=" ", flush=True)
+            
+            # Convert page to DataFrame
+            rows = []
+            for reading in readings:
+                sensor_name = reading.get('Sensor_Name', '')
+                sensor_info = sensors.get(sensor_name, {})
+                
+                rows.append({
+                    'Sensor_Name': sensor_name,
+                    'Raw_ID': sensor_info.get('Raw_ID', sensor_name),
+                    'Variable': reading.get('Variable', ''),
+                    'Value': reading.get('Value'),
+                    'Timestamp': reading.get('Timestamp'),
+                    'Flagged': reading.get('Flagged', False),
+                    'Longitude': sensor_info.get('Sensor_Centroid_Longitude'),
+                    'Latitude': sensor_info.get('Sensor_Centroid_Latitude'),
+                    'Ground_Elevation': sensor_info.get('Ground_Height_Above_Sea_Level'),
+                    'Sensor_Height_Above_Ground': sensor_info.get('Sensor_Height_Above_Ground'),
+                    'Broker_Name': sensor_info.get('Broker_Name'),
+                    'Location_WKT': sensor_info.get('Location_WKT')
+                })
+            
+            page_df = pd.DataFrame(rows)
+            print(f"Ingesting...", end=" ", flush=True)
+            
+            # Ingest this page directly
+            ingested_count = ingest_sensor_data_batch(engine, page_df, config)
+            total_ingested += ingested_count
+            
+            print(f"✓ ({total_ingested}/{total_fetched} total)")
+            
+            # Free memory
+            del rows
+            del page_df
+            del readings
+            del sensors
+            
+            # Check if we've reached the max limit
+            if max_total and max_total != -1 and total_fetched >= max_total:
+                print(f"\nReached max_total_records limit: {max_total}")
+                break
+            
+            # Check if there's more data
+            has_more = pagination.get('Next', False)
+            if not has_more:
+                print(f"\nNo more pages available")
+                break
+            
+            # Update offset for next page
+            params['offset'] += params['limit']
+            
+        except requests.exceptions.RequestException as e:
+            print(f"\n  API request failed: {type(e).__name__}: {str(e)}")
+            
+            max_retries = api_config.get('max_retries', 3)
+            retry_delay = api_config.get('retry_delay_seconds', 5)
+            
+            if page_num <= max_retries:
+                print(f"  Retrying in {retry_delay} seconds...")
+                import time
+                time.sleep(retry_delay)
+                continue
+            else:
+                print(f"  Max retries exceeded")
+                raise
+    
+    print(f"\n✓ Streaming fetch and ingest complete!")
+    print(f"  Total fetched: {total_fetched:,}")
+    print(f"  Total ingested: {total_ingested:,}")
+    
+    return total_ingested
+
+
+def fetch_sensor_data_from_api(config: dict) -> pd.DataFrame:
+    """
+    Fetch sensor data directly from Urban Observatory API using requests.
+    Returns all data as one DataFrame (non-streaming, for compatibility).
+    
+    Args:
+        config: Configuration dictionary
+        
+    Returns:
+        DataFrame with sensor observations
+    """
+    api_config = config['api']
+    variables = get_variables_list(config)
+    
+    base_url = "https://api.v2.urbanobservatory.ac.uk/sensors/data/json"
+    
+    params = {
+        'limit': api_config.get('page_size', 10000),
+        'offset': 0
+    }
+    
+    if 'last_n_hours' in api_config and api_config['last_n_hours']:
+        params['last_n_hours'] = api_config['last_n_hours']
+    elif 'last_n_days' in api_config and api_config['last_n_days']:
+        params['last_n_days'] = api_config['last_n_days']
+    
+    if variables:
+        params['variables'] = ','.join(variables)
+    
+    if api_config.get('use_bbox', False):
+        bbox = api_config['bbox']
+        params['bbox_p1_x'] = bbox['min_longitude']
+        params['bbox_p1_y'] = bbox['min_latitude']
+        params['bbox_p2_x'] = bbox['max_longitude']
+        params['bbox_p2_y'] = bbox['max_latitude']
+    
+    all_readings = []
+    sensor_metadata = {}
+    total_fetched = 0
+    page_num = 0
+    max_total = api_config.get('max_total_records')
+    
+    print(f"Fetching data from Urban Observatory API...")
+    print(f"  - Variables: {len(variables) if variables else 'ALL'}")
+    time_info = f"last_{params.get('last_n_hours', params.get('last_n_days', 'N/A'))}"
+    time_unit = 'hours' if 'last_n_hours' in params else 'days'
+    print(f"  - Time range: {time_info} {time_unit}")
+    print(f"  - Using bbox: {api_config.get('use_bbox', False)}")
+    
+    while True:
+        try:
+            page_num += 1
+            print(f"  Fetching page {page_num} (offset: {params['offset']})...")
+            
+            response = requests.get(
+                base_url,
+                params=params,
+                timeout=api_config.get('timeout_seconds', 60)
+            )
+            response.raise_for_status()
+            
+            data = response.json()
+            readings = data.get('Readings', [])
+            sensors = data.get('Sensors', {})
+            pagination = data.get('Pagination', {})
+            
+            if not readings:
+                print(f"  No more data available")
+                break
+            
+            all_readings.extend(readings)
+            sensor_metadata.update(sensors)
+            total_fetched += len(readings)
+            
+            print(f"  - Fetched {len(readings)} readings (total: {total_fetched})")
+            
+            if max_total and max_total != -1 and total_fetched >= max_total:
+                break
+            
+            has_more = pagination.get('Next', False)
+            if not has_more:
+                break
+            
+            params['offset'] += params['limit']
+            
+        except requests.exceptions.RequestException as e:
+            print(f"\n  API request failed: {type(e).__name__}: {str(e)}")
+            raise
+    
+    if not all_readings:
+        return pd.DataFrame()
+    
+    # Convert to DataFrame
+    rows = []
+    for reading in all_readings:
+        sensor_name = reading.get('Sensor_Name', '')
+        sensor_info = sensor_metadata.get(sensor_name, {})
+        
+        rows.append({
+            'Sensor_Name': sensor_name,
+            'Raw_ID': sensor_info.get('Raw_ID', sensor_name),
+            'Variable': reading.get('Variable', ''),
+            'Value': reading.get('Value'),
+            'Timestamp': reading.get('Timestamp'),
+            'Flagged': reading.get('Flagged', False),
+            'Longitude': sensor_info.get('Sensor_Centroid_Longitude'),
+            'Latitude': sensor_info.get('Sensor_Centroid_Latitude'),
+            'Ground_Elevation': sensor_info.get('Ground_Height_Above_Sea_Level'),
+        })
+    
+    return pd.DataFrame(rows)
+
+
 def fetch_sensor_data(config: dict) -> pd.DataFrame:
     """
-    Fetch sensor data from Urban Observatory API or generate mock data.
+    Fetch sensor data from API or generate mock data.
+    Tries uo_pyfetch first (if installed), then falls back to direct requests API.
     
     Args:
         config: Configuration dictionary
@@ -86,43 +343,92 @@ def fetch_sensor_data(config: dict) -> pd.DataFrame:
         DataFrame with sensor observations
     """
     use_mock = config['data_source']['use_mock']
-    variables = get_variables_list(config)
+    api_config = config.get('api', {})
     
     if not use_mock:
+        # Try uo_pyfetch first (preferred method)
         try:
-            print("Attempting to fetch from Urban Observatory API...")
-            import uo_pyfetch
+            print("Using uo_pyfetch library to fetch data...")
             
-            api_config = config['api']
-            sensor_data_df = uo_pyfetch.get_sensor_data(
-                last_n_hours=api_config['last_n_hours'],
-                variables=variables,
-                limit=api_config['limit']
-            )
-            print(f"API success: {len(sensor_data_df)} records fetched")
-            return sensor_data_df
+            variables = get_variables_list(config)
+            
+            # uo_pyfetch parameters
+            kwargs = {
+                'variables': variables if variables else None,
+                'limit': -1  # unlimited by default
+            }
+            
+            # Add time range (use one or the other)
+            if api_config.get('last_n_hours'):
+                kwargs['last_n_hours'] = api_config['last_n_hours']
+            elif api_config.get('last_n_days'):
+                kwargs['last_n_days'] = api_config['last_n_days']
+            
+            # Add bounding box if enabled
+            if api_config.get('use_bbox', False):
+                bbox = api_config['bbox']
+                kwargs['bbox'] = [
+                    bbox['min_longitude'],
+                    bbox['min_latitude'],
+                    bbox['max_longitude'],
+                    bbox['max_latitude']
+                ]
+            
+            print(f"  - Variables: {len(variables) if variables else 'ALL'}")
+            print(f"  - Time range: {kwargs.get('last_n_hours', kwargs.get('last_n_days', 'N/A'))} {'hours' if 'last_n_hours' in kwargs else 'days'}")
+            print(f"  - Using bbox: {api_config.get('use_bbox', False)}")
+            
+            df = uo_pyfetch.get_sensor_data(**kwargs)
+            
+            if isinstance(df, pd.DataFrame) and not df.empty:
+                print(f"uo_pyfetch success: {len(df)} records fetched")
+                
+                # Save intermediate CSV if configured
+                if config.get('data_source', {}).get('save_intermediate_csv', False):
+                    intermediate_dir = Path(__file__).parent / 'intermediate_data'
+                    intermediate_dir.mkdir(exist_ok=True)
+                    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+                    csv_path = intermediate_dir / f'sensor_data_{timestamp}.csv'
+                    df.to_csv(csv_path, index=False)
+                    print(f"Intermediate CSV saved: {csv_path}")
+                
+                return df
+            else:
+                print("uo_pyfetch returned no data")
+                raise ValueError("No data from uo_pyfetch")
+                
+        except ImportError:
+            print("uo_pyfetch not installed, falling back to direct API...")
+            print("Install with: pip install https://api.v2.urbanobservatory.ac.uk/lib/uo-pyfetch.tar.gz")
+        except Exception as e:
+            print(f"uo_pyfetch failed: {type(e).__name__}: {str(e)}")
+            print("Falling back to direct API...")
+        
+        # Fallback to direct requests API
+        try:
+            print("Attempting to fetch from Urban Observatory API (direct requests)...")
+            return fetch_sensor_data_from_api(config)
             
         except Exception as e:
-            print(f"API unavailable: {type(e).__name__}")
-            print(f"Error: {str(e)[:100]}")
+            print(f"\nDirect API also failed: {type(e).__name__}")
+            print(f"Error: {str(e)}")
             
             if config['data_source']['api_fallback_to_mock']:
-                print("Falling back to mock data...")
+                print("\nFalling back to mock data...")
                 use_mock = True
             else:
                 raise
     
     if use_mock:
-        print("Generating mock data (API is down)...")
+        print("Generating mock data...")
         mock_config = config['mock']
-        # bbox = get_bbox(config) # Uncomment if bounding box is needed
+        variables = get_variables_list(config)
         
         sensor_data_df = generate_mock_sensor_data(
             n_sensors=mock_config['n_sensors'],
             last_n_hours=mock_config['last_n_hours'],
             freq_minutes=mock_config['freq_minutes'],
-            variables=variables,
-            # bbox=bbox  # Uncomment if bounding box is needed
+            variables=variables
         )
         print(f"Mock data ready: {len(sensor_data_df)} records")
         return sensor_data_df
@@ -261,6 +567,126 @@ def load_database_cache(session: Session) -> Tuple[Dict, Dict, Dict, Set, Set, S
             db_sensor_variable, db_sensor_location, db_observations)
 
 
+def ingest_sensor_data_batch(engine, sensor_data_df: pd.DataFrame, config: dict) -> int:
+    """
+    Ingest a batch of sensor data into database (for streaming mode).
+    Returns number of observations ingested.
+    """
+    if sensor_data_df.empty:
+        return 0
+    
+    with Session(engine) as session:
+        # Load existing IDs (light caching for batch)
+        db_sensors = {s.sensor_id for s in session.query(Sensor.sensor_id).all()}
+        db_variables = {v.code: v.variable_id for v in session.query(Variable).all()}
+        db_locations = {}
+        
+        for loc in session.query(Location).all():
+            key = (float(loc.longitude), float(loc.latitude), float(loc.ground_elevation_m or 0))
+            db_locations[key] = loc.location_id
+        
+        db_sensor_location = {(sl.sensor_id, sl.location_id) 
+                             for sl in session.query(SensorLocation).all()}
+        db_sensor_variable = {(sv.sensor_id, sv.variable_id) 
+                             for sv in session.query(SensorVariable).all()}
+        
+        # Get recent observations to check for duplicates
+        min_ts = sensor_data_df['Timestamp'].min()
+        existing_obs = session.query(
+            Observation.sensor_id, 
+            Observation.variable_id, 
+            Observation.ts
+        ).filter(Observation.ts >= min_ts).all()
+        
+        db_observations = {(o.sensor_id, o.variable_id, o.ts) for o in existing_obs}
+        
+        new_observations = []
+        
+        for _, row in sensor_data_df.iterrows():
+            # Handle Raw_ID
+            raw_id = row["Raw_ID"]
+            try:
+                sid = int(raw_id)
+            except (ValueError, TypeError):
+                sid = hash(str(raw_id)) % (2**31)
+            
+            sname = str(row["Sensor_Name"]).strip() or f"sensor_{sid}"
+            
+            # Handle location
+            try:
+                lon = float(row["Longitude"])
+                lat = float(row["Latitude"])
+                elev = float(row.get("Ground_Elevation", 0))
+            except (ValueError, TypeError):
+                continue
+            
+            if pd.isna(lon) or pd.isna(lat):
+                continue
+            
+            if pd.isna(elev):
+                elev = 0.0
+            
+            loc_key = (lon, lat, elev)
+            if loc_key not in db_locations:
+                loc_obj = Location(longitude=lon, latitude=lat, ground_elevation_m=elev)
+                session.add(loc_obj)
+                session.flush()
+                db_locations[loc_key] = loc_obj.location_id
+            loc_id = db_locations[loc_key]
+            
+            # Add sensor if new
+            if sid not in db_sensors:
+                session.add(Sensor(sensor_id=sid, name=sname))
+                session.flush()
+                db_sensors.add(sid)
+            
+            # Add sensor-location link
+            if (sid, loc_id) not in db_sensor_location:
+                session.add(SensorLocation(sensor_id=sid, location_id=loc_id))
+                db_sensor_location.add((sid, loc_id))
+            
+            # Handle variable
+            variable_code = str(row["Variable"]).strip()
+            if variable_code not in db_variables:
+                var_obj = Variable(
+                    code=variable_code,
+                    name=variable_code,
+                    units='',
+                    theme=''
+                )
+                session.add(var_obj)
+                session.flush()
+                db_variables[variable_code] = var_obj.variable_id
+            variable_id = db_variables[variable_code]
+            
+            # Add sensor-variable link
+            if (sid, variable_id) not in db_sensor_variable:
+                session.add(SensorVariable(sensor_id=sid, variable_id=variable_id))
+                db_sensor_variable.add((sid, variable_id))
+            
+            # Add observation if new
+            ts = pd.to_datetime(row["Timestamp"])
+            value = float(row["Value"]) if pd.notna(row["Value"]) else None
+            
+            obs_key = (sid, variable_id, ts)
+            if obs_key not in db_observations:
+                new_observations.append({
+                    "sensor_id": sid,
+                    "variable_id": variable_id,
+                    "ts": ts,
+                    "value": value,
+                    "flagged": False
+                })
+                db_observations.add(obs_key)
+        
+        # Bulk insert new observations
+        if new_observations:
+            session.bulk_insert_mappings(Observation, new_observations)
+        
+        session.commit()
+        return len(new_observations)
+
+
 def ingest_sensor_data(engine, sensor_data_df: pd.DataFrame, config: dict):
     """
     Ingest sensor data into database with proper relationship mapping.
@@ -283,16 +709,36 @@ def ingest_sensor_data(engine, sensor_data_df: pd.DataFrame, config: dict):
         
         with tqdm(total=len(sensor_data_df), desc="Processing records", unit=" rec") as pbar:
             for idx, row in sensor_data_df.iterrows():
-                sid = int(row["Raw_ID"])
+                # Handle Raw_ID - can be int or string
+                raw_id = row["Raw_ID"]
+                try:
+                    sid = int(raw_id)
+                except (ValueError, TypeError):
+                    # If Raw_ID is string, use hash to generate consistent integer
+                    sid = hash(str(raw_id)) % (2**31)  # Keep it within 32-bit int range
                 sname = str(row["Sensor_Name"]).strip() or f"sensor_{sid}"
                 variable_code = str(row["Variable"]).strip()
                 variable_name = str(row.get("Variable_Name", variable_code))
                 variable_units = str(row.get("Variable_Units", ""))
                 variable_theme = str(row.get("Variable_Theme", ""))
                 
-                lon = float(row["Longitude"])
-                lat = float(row["Latitude"])
-                elev = float(row.get("Ground_Elevation", 0))
+                # Handle location coordinates - skip if missing
+                try:
+                    lon = float(row["Longitude"])
+                    lat = float(row["Latitude"])
+                    elev = float(row.get("Ground_Elevation", 0))
+                except (ValueError, TypeError):
+                    # Skip records without valid coordinates
+                    pbar.update(1)
+                    continue
+                
+                # Skip if NaN
+                if pd.isna(lon) or pd.isna(lat):
+                    pbar.update(1)
+                    continue
+                
+                if pd.isna(elev):
+                    elev = 0.0
                 
                 loc_key = (lon, lat, elev)
                 if loc_key not in db_locations:
@@ -400,7 +846,7 @@ def ingest_sensor_data(engine, sensor_data_df: pd.DataFrame, config: dict):
 def main(config_path: str = None):
     """Main execution pipeline."""
     print("=" * 80)
-    print("URBAN OBSERVATORY DATA INGESTION PIPELINE")
+    print("URBAN OBSERVATORY DATA INGESTION PIPELINE (STREAMING MODE)")
     print("=" * 80)
     
     timestamp_format = "%Y-%m-%d %H:%M:%S"
@@ -410,9 +856,10 @@ def main(config_path: str = None):
         config = load_config(config_path)
         timestamp_format = config['logging']['timestamp_format']
         
-        sensor_data_df = fetch_sensor_data(config)
         engine = create_db_engine(config)
-        ingest_sensor_data(engine, sensor_data_df, config)
+        
+        # Use streaming mode for efficient large-scale ingestion
+        fetch_and_ingest_streaming(config, engine)
         
         print(f"\nPipeline completed at: {datetime.now().strftime(timestamp_format)}")
         return 0
@@ -425,9 +872,7 @@ def main(config_path: str = None):
         return 1
 
 
-if __name__ == "__main__":
-    import argparse
-    
+if __name__ == "__main__":    
     parser = argparse.ArgumentParser(
         description="Urban Observatory Data Ingestion Pipeline"
     )
