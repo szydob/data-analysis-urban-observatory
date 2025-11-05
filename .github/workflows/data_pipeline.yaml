@@ -2,8 +2,8 @@ name: Hourly Urban Observatory Data Ingestion
 
 on:
   schedule:
-    # Run every hour at minute 15 (00:15, 01:15, 02:15, etc.)
-    - cron: '15 * * * *'
+    # Run every hour
+    - cron: '0 * * * *'
   
   workflow_dispatch:  # Manual trigger from GitHub Actions tab
 
@@ -21,6 +21,25 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
+          
+      - name: Start Azure SQL Database
+        run: |
+          az sql server failover-group start --resource-group ${{ secrets.AZURE_RESOURCE_GROUP }} --server-name ${{ secrets.AZURE_SQL_SERVER_NAME }} --name ${{ secrets.AZURE_SQL_FAILOVER_GROUP }}
+
+      - name: Wait for Database to start
+        run: |
+          timeout=120  # Wait for 2 minutes
+          interval=20  # Check every 20 seconds
+          while ! az sql db show --resource-group ${{ secrets.AZURE_RESOURCE_GROUP }} --server ${{ secrets.AZURE_SQL_SERVER_NAME }} --name ${{ secrets.AZURE_SQL_DB }} | grep -q '"status": "Online"'; do
+            echo "Waiting for database to start..."
+            sleep $interval
+            ((timeout-=interval))
+            if [ $timeout -le 0 ]; then
+              echo "Timeout reached, exiting."
+              exit 1
+            fi
+          done
+          echo "Database is online."
       
       - name: Install ODBC Driver for SQL Server
         run: |
