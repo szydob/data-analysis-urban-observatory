@@ -20,23 +20,6 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
 
-      - name: Set up Azure CLI
-        uses: azure/azure-cli-action@v1
-
-      - name: Log in to Azure
-        uses: azure/login@v1
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}  # Azure Service Principal credentials stored in GitHub secrets
-
-      - name: Ping Azure SQL Database to wake it up
-        run: |
-          echo "Pinging database to wake it up..."
-          until az sql db query --resource-group ${{ secrets.AZURE_RESOURCE_GROUP }} --server ${{ secrets.AZURE_SQL_SERVER_NAME }} --name ${{ secrets.AZURE_SQL_DB }} --query "SELECT 1"; do
-            echo "Database not responsive yet, retrying..."
-            sleep 10
-          done
-          echo "Database is online and responsive."
-
       - name: Install ODBC Driver for SQL Server
         run: |
           curl https://packages.microsoft.com/keys/microsoft.asc | sudo apt-key add -
