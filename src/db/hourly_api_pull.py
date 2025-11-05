@@ -5,6 +5,8 @@ Designed to run as a cron job or GitHub Actions workflow
 """
 
 import os
+import time
+import traceback
 from datetime import datetime
 from pathlib import Path
 import uo_pyfetch
@@ -14,6 +16,7 @@ import yaml
 import requests
 from sqlalchemy.orm import Session
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from dotenv import load_dotenv
 
 from db_creation.db_creation import Sensor, Variable, Location, Observation, SensorVariable, SensorLocation
@@ -31,8 +34,11 @@ def load_config(config_path: str = None) -> dict:
         return yaml.safe_load(f)
 
 
-def create_db_engine():
-    """Create database engine with credentials from environment."""
+def create_db_engine_with_retry(max_retries=3, initial_delay=10):
+    """
+    Create database engine with retry logic for connection timeouts.
+    Handles Azure SQL Serverless cold start scenarios.
+    """
     user = os.getenv("AZURE_SQL_USER")
     pw = os.getenv("AZURE_SQL_PASSWORD")
     host = os.getenv("AZURE_SQL_HOST")
@@ -51,8 +57,32 @@ def create_db_engine():
     )
     
     connection_str = f"mssql+pyodbc://{user}:{pw}@{host}:1433/{db}{connection_params}"
+    engine = create_engine(connection_str, pool_pre_ping=True)
     
-    return create_engine(connection_str, pool_pre_ping=True)
+    # Test connection with retry
+    delay = initial_delay
+    for attempt in range(1, max_retries + 1):
+        try:
+            print(f"Testing database connection (attempt {attempt}/{max_retries})...")
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            print("✓ Database connection successful!")
+            return engine
+        except OperationalError as e:
+            if "Login timeout" in str(e) or "HYT00" in str(e):
+                if attempt < max_retries:
+                    print(f"⚠️  Connection timeout - database may be waking up from pause")
+                    print(f"   Retrying in {delay} seconds...")
+                    time.sleep(delay)
+                    delay *= 2  # Exponential backoff
+                else:
+                    print(f"❌ Failed to connect after {max_retries} attempts")
+                    raise
+            else:
+                # Different error, don't retry
+                raise
+    
+    return engine
 
 
 def fetch_recent_data(config: dict) -> pd.DataFrame:
@@ -412,7 +442,7 @@ def main():
     
     try:
         config = load_config()
-        engine = create_db_engine()
+        engine = create_db_engine_with_retry(max_retries=3, initial_delay=15)
         
         df = fetch_recent_data(config)
         ingest_incremental(engine, df)
@@ -422,7 +452,6 @@ def main():
         
     except Exception as e:
         print(f"\nFailed: {type(e).__name__}: {str(e)}")
-        import traceback
         traceback.print_exc()
         return 1
 
