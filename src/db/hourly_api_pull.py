@@ -46,8 +46,8 @@ def create_db_engine():
         f"?driver={driver}"
         f"&Encrypt=yes"
         f"&TrustServerCertificate=no"
-        f"&Connection Timeout=30"
-        f"&Login Timeout=30"
+        f"&Connection Timeout=120"
+        f"&Login Timeout=120"
     )
     
     connection_str = f"mssql+pyodbc://{user}:{pw}@{host}:1433/{db}{connection_params}"
@@ -74,7 +74,7 @@ def fetch_recent_data(config: dict) -> pd.DataFrame:
         # Don't filter by variables in API - causes 500 error with many vars
         # We'll filter in code instead
         kwargs = {
-            'last_n_hours': 1,  # Slightly more than 1 hour to ensure no gaps
+            'last_n_hours': 2,  
             'variables': None,  # Fetch all, filter later
             'limit': -1  # unlimited
         }
@@ -114,7 +114,7 @@ def fetch_recent_data(config: dict) -> pd.DataFrame:
     base_url = "https://api.v2.urbanobservatory.ac.uk/sensors/data/json"
     
     params = {
-        'last_n_hours': 1,
+        'last_n_hours': 2,
         'limit': api_config.get('page_size', 10000),
         'offset': 0
     }
