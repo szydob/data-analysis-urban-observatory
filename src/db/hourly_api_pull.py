@@ -71,9 +71,11 @@ def fetch_recent_data(config: dict) -> pd.DataFrame:
     try:
         print("Using uo_pyfetch library...")
         
+        # Don't filter by variables in API - causes 500 error with many vars
+        # We'll filter in code instead
         kwargs = {
             'last_n_hours': 1,  # Slightly more than 1 hour to ensure no gaps
-            'variables': variables if variables else None,
+            'variables': None,  # Fetch all, filter later
             'limit': -1  # unlimited
         }
         
@@ -90,7 +92,13 @@ def fetch_recent_data(config: dict) -> pd.DataFrame:
         df = uo_pyfetch.get_sensor_data(**kwargs)
         
         if isinstance(df, pd.DataFrame) and not df.empty:
-            print(f"Fetched {len(df)} records")
+            # Filter to only desired variables in code (API gets 500 with many vars)
+            if variables:
+                before_filter = len(df)
+                df = df[df['Variable'].isin(variables)]
+                print(f"Fetched {len(df)} records (filtered from {before_filter})")
+            else:
+                print(f"Fetched {len(df)} records")
             return df
         else:
             print("uo_pyfetch returned no data")
@@ -111,8 +119,9 @@ def fetch_recent_data(config: dict) -> pd.DataFrame:
         'offset': 0
     }
     
-    if variables:
-        params['variables'] = ','.join(variables)
+    # Don't filter by variables - causes 500 error, we'll filter in code
+    # if variables:
+    #     params['variables'] = ','.join(variables)
     
     if api_config.get('use_bbox', False):
         bbox = api_config['bbox']
