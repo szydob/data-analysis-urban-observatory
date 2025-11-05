@@ -8,6 +8,7 @@
 
 # data files
 data/
+intermediate_data/
 *.csv
 *.parquet
 
