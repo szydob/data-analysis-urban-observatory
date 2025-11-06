@@ -2,6 +2,8 @@
 
 Data pipeline for collecting and analyzing Urban Observatory sensor data using Python, MySQL, SQLAlchemy, and Power BI for Data Analysis Lab 2025.
 
+[![Hourly Urban Observatory Data Ingestion](https://github.com/szydob/data-analysis-urban-observatory-2025/actions/workflows/data_pipeline.yaml/badge.svg?branch=main)](https://github.com/szydob/data-analysis-urban-observatory-2025/actions/workflows/data_pipeline.yaml)
+
 ## Installation
 
 To set up the project, follow these steps:
