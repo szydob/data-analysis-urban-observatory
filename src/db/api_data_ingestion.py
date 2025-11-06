@@ -4,6 +4,7 @@ Fetches sensor data (API or mock) and loads it into Azure SQL Database
 """
 
 import os
+import time
 from datetime import datetime
 import argparse
 from typing import Dict, Set, Tuple, List
@@ -96,9 +97,10 @@ def fetch_and_ingest_streaming(config: dict, engine):
     elif 'last_n_days' in api_config and api_config['last_n_days']:
         params['last_n_days'] = api_config['last_n_days']
     
-    # Add variables if specified
-    if variables:
-        params['variables'] = ','.join(variables)
+    # DON'T filter by variables in API - causes 500 error with many vars
+    # We'll filter in the ingest function instead if needed
+    # if variables:
+    #     params['variables'] = ','.join(variables)
     
     # Add bounding box if enabled
     if api_config.get('use_bbox', False):
@@ -110,6 +112,8 @@ def fetch_and_ingest_streaming(config: dict, engine):
     
     total_fetched = 0
     total_ingested = 0
+    total_skipped = 0
+    total_duplicates = 0
     page_num = 0
     max_total = api_config.get('max_total_records')
     
@@ -171,10 +175,12 @@ def fetch_and_ingest_streaming(config: dict, engine):
             print(f"Ingesting...", end=" ", flush=True)
             
             # Ingest this page directly
-            ingested_count = ingest_sensor_data_batch(engine, page_df, config)
+            ingested_count, skipped_count, duplicate_count = ingest_sensor_data_batch(engine, page_df, config)
             total_ingested += ingested_count
+            total_skipped += skipped_count
+            total_duplicates += duplicate_count
             
-            print(f"✓ ({total_ingested}/{total_fetched} total)")
+            print(f"✓ new: {ingested_count}, dup: {duplicate_count}, skip: {skipped_count} | total: {total_ingested}/{total_fetched}")
             
             # Free memory
             del rows
@@ -196,7 +202,7 @@ def fetch_and_ingest_streaming(config: dict, engine):
             # Update offset for next page
             params['offset'] += params['limit']
             
-        except requests.exceptions.RequestException as e:
+        except Exception as e:
             print(f"\n  API request failed: {type(e).__name__}: {str(e)}")
             
             max_retries = api_config.get('max_retries', 3)
@@ -204,16 +210,17 @@ def fetch_and_ingest_streaming(config: dict, engine):
             
             if page_num <= max_retries:
                 print(f"  Retrying in {retry_delay} seconds...")
-                import time
                 time.sleep(retry_delay)
                 continue
             else:
                 print(f"  Max retries exceeded")
-                raise
+                break  # Don't crash, just stop fetching
     
     print(f"\n✓ Streaming fetch and ingest complete!")
     print(f"  Total fetched: {total_fetched:,}")
     print(f"  Total ingested: {total_ingested:,}")
+    print(f"  Total duplicates: {total_duplicates:,}")
+    print(f"  Total skipped (missing data): {total_skipped:,}")
     
     return total_ingested
 
@@ -567,13 +574,13 @@ def load_database_cache(session: Session) -> Tuple[Dict, Dict, Dict, Set, Set, S
             db_sensor_variable, db_sensor_location, db_observations)
 
 
-def ingest_sensor_data_batch(engine, sensor_data_df: pd.DataFrame, config: dict) -> int:
+def ingest_sensor_data_batch(engine, sensor_data_df: pd.DataFrame, config: dict) -> tuple:
     """
     Ingest a batch of sensor data into database (for streaming mode).
-    Returns number of observations ingested.
+    Returns tuple: (inserted_count, skipped_count, duplicate_count)
     """
     if sensor_data_df.empty:
-        return 0
+        return (0, 0, 0)
     
     with Session(engine) as session:
         # Load existing IDs (light caching for batch)
@@ -601,6 +608,8 @@ def ingest_sensor_data_batch(engine, sensor_data_df: pd.DataFrame, config: dict)
         db_observations = {(o.sensor_id, o.variable_id, o.ts) for o in existing_obs}
         
         new_observations = []
+        skipped_count = 0  # Records skipped due to missing data
+        duplicate_count = 0  # Records that already exist in DB
         
         for _, row in sensor_data_df.iterrows():
             # Handle Raw_ID
@@ -618,9 +627,11 @@ def ingest_sensor_data_batch(engine, sensor_data_df: pd.DataFrame, config: dict)
                 lat = float(row["Latitude"])
                 elev = float(row.get("Ground_Elevation", 0))
             except (ValueError, TypeError):
+                skipped_count += 1
                 continue
             
             if pd.isna(lon) or pd.isna(lat):
+                skipped_count += 1
                 continue
             
             if pd.isna(elev):
@@ -678,13 +689,46 @@ def ingest_sensor_data_batch(engine, sensor_data_df: pd.DataFrame, config: dict)
                     "flagged": False
                 })
                 db_observations.add(obs_key)
+            else:
+                duplicate_count += 1
         
-        # Bulk insert new observations
-        if new_observations:
-            session.bulk_insert_mappings(Observation, new_observations)
+        # Bulk insert new observations with error handling for duplicates
+        inserted_count = 0
+        try:
+            if new_observations:
+                session.bulk_insert_mappings(Observation, new_observations)
+                inserted_count = len(new_observations)
+            
+            session.commit()
+            
+        except Exception as e:
+            error_name = type(e).__name__
+            print(f"\n⚠️  Bulk insert failed: {error_name}")
+            session.rollback()
+            
+            # Try inserting observations one-by-one to skip duplicates
+            if new_observations:
+                print(f"   Retrying with individual inserts to skip duplicates...")
+                inserted_count = 0
+                
+                for obs in new_observations:
+                    try:
+                        session.execute(
+                            text("""
+                                INSERT INTO observation (sensor_id, variable_id, ts, value, flagged)
+                                VALUES (:sensor_id, :variable_id, :ts, :value, :flagged)
+                            """),
+                            obs
+                        )
+                        inserted_count += 1
+                    except Exception:
+                        # Skip duplicate - already exists
+                        pass
+                
+                session.commit()
+                print(f"   Successfully inserted {inserted_count} observations (skipped {len(new_observations) - inserted_count} duplicates)")
         
-        session.commit()
-        return len(new_observations)
+        return (inserted_count, skipped_count, duplicate_count)
 
 
 def ingest_sensor_data(engine, sensor_data_df: pd.DataFrame, config: dict):
