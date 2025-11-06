@@ -88,3 +88,9 @@ logging:
   level: "INFO"  # DEBUG, INFO, WARNING, ERROR
   show_progress: true
   timestamp_format: "%Y-%m-%d %H:%M:%S"
+
+# Data Consistency Check Settings
+consistency_check:
+  days_back: 7  # How many days to check for gaps
+  max_gap_minutes: 60  # Gaps longer than this are considered unnatural (1 hour)
+  min_observations: 10  # Minimum observations required to analyze a sensor-variable combination

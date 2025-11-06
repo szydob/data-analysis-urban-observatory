@@ -90,15 +90,14 @@ def fetch_and_ingest_streaming(config: dict, engine):
         'offset': 0
     }
     
-    # Add time range
+    # Add time range for backfilling specific periods
     if 'last_n_hours' in api_config and api_config['last_n_hours']:
         params['last_n_hours'] = api_config['last_n_hours']
     elif 'last_n_days' in api_config and api_config['last_n_days']:
         params['last_n_days'] = api_config['last_n_days']
     
-    # Add variables if specified
-    if variables:
-        params['variables'] = ','.join(variables)
+    # NOTE: Do NOT pass 'variables' parameter to API - it causes 500 errors
+    # Instead, fetch all variables and filter in code after receiving data
     
     # Add bounding box if enabled
     if api_config.get('use_bbox', False):
@@ -121,6 +120,11 @@ def fetch_and_ingest_streaming(config: dict, engine):
     print(f"  - Using bbox: {api_config.get('use_bbox', False)}")
     print(f"  - Max records: {'Unlimited' if max_total is None or max_total == -1 else max_total}")
     print()
+    
+    # Early stop detection: stop if multiple pages in a row have mostly duplicates
+    high_duplicate_pages = 0
+    DUPLICATE_THRESHOLD = 0.80  # 80% duplicates
+    MAX_HIGH_DUP_PAGES = 3  # Stop after 3 pages with high duplicates
     
     while True:
         try:
@@ -168,13 +172,44 @@ def fetch_and_ingest_streaming(config: dict, engine):
                 })
             
             page_df = pd.DataFrame(rows)
+            
+            # DEBUG: Check timestamp range to verify we're getting different data
+            if not page_df.empty and 'Timestamp' in page_df.columns:
+                ts_min = page_df['Timestamp'].min()
+                ts_max = page_df['Timestamp'].max()
+                print(f"time range: {ts_min} to {ts_max}. ", end="", flush=True)
+            
+            # Filter by variables if specified (done in-code, not via API)
+            if variables:
+                original_count = len(page_df)
+                page_df = page_df[page_df['Variable'].isin(variables)]
+                filtered_count = len(page_df)
+                if filtered_count < original_count:
+                    print(f"filtered {original_count} → {filtered_count}. ", end="", flush=True)
+            
             print(f"Ingesting...", end=" ", flush=True)
             
             # Ingest this page directly
+            page_filtered_count = len(page_df)
             ingested_count = ingest_sensor_data_batch(engine, page_df, config)
             total_ingested += ingested_count
             
-            print(f"✓ ({total_ingested}/{total_fetched} total)")
+            # Calculate duplicate ratio for this page
+            if page_filtered_count > 0:
+                duplicate_ratio = 1.0 - (ingested_count / page_filtered_count)
+                print(f"✓ (new: {ingested_count}, dup: {page_filtered_count - ingested_count}, {total_ingested}/{total_fetched} total)")
+                
+                # Track high duplicate pages for early stopping
+                if duplicate_ratio > DUPLICATE_THRESHOLD:
+                    high_duplicate_pages += 1
+                    if high_duplicate_pages >= MAX_HIGH_DUP_PAGES:
+                        print(f"\n⚠️  Stopping early: {high_duplicate_pages} consecutive pages with >{DUPLICATE_THRESHOLD*100:.0f}% duplicates")
+                        print(f"   (Most data already in database)")
+                        break
+                else:
+                    high_duplicate_pages = 0  # Reset counter
+            else:
+                print(f"✓ ({total_ingested}/{total_fetched} total)")
             
             # Free memory
             del rows
@@ -239,13 +274,14 @@ def fetch_sensor_data_from_api(config: dict) -> pd.DataFrame:
         'offset': 0
     }
     
-    if 'last_n_hours' in api_config and api_config['last_n_hours']:
-        params['last_n_hours'] = api_config['last_n_hours']
-    elif 'last_n_days' in api_config and api_config['last_n_days']:
-        params['last_n_days'] = api_config['last_n_days']
+    # NOTE: Do NOT use time filters with offset pagination - causes same data every page
+    # if 'last_n_hours' in api_config and api_config['last_n_hours']:
+    #     params['last_n_hours'] = api_config['last_n_hours']
+    # elif 'last_n_days' in api_config and api_config['last_n_days']:
+    #     params['last_n_days'] = api_config['last_n_days']
     
-    if variables:
-        params['variables'] = ','.join(variables)
+    # NOTE: Do NOT pass 'variables' parameter to API - it causes 500 errors
+    # Instead, fetch all variables and filter in code after receiving data
     
     if api_config.get('use_bbox', False):
         bbox = api_config['bbox']
@@ -328,7 +364,15 @@ def fetch_sensor_data_from_api(config: dict) -> pd.DataFrame:
             'Ground_Elevation': sensor_info.get('Ground_Height_Above_Sea_Level'),
         })
     
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    
+    # Filter by variables if specified (done in-code, not via API)
+    if variables:
+        original_count = len(df)
+        df = df[df['Variable'].isin(variables)]
+        print(f"  Filtered {original_count} → {len(df)} records by variables")
+    
+    return df
 
 
 def fetch_sensor_data(config: dict) -> pd.DataFrame:
@@ -353,16 +397,18 @@ def fetch_sensor_data(config: dict) -> pd.DataFrame:
             variables = get_variables_list(config)
             
             # uo_pyfetch parameters
+            # NOTE: Do NOT pass 'variables' - it causes 500 errors with many variables
+            # Instead, fetch all and filter afterwards
             kwargs = {
-                'variables': variables if variables else None,
                 'limit': -1  # unlimited by default
             }
             
-            # Add time range (use one or the other)
-            if api_config.get('last_n_hours'):
-                kwargs['last_n_hours'] = api_config['last_n_hours']
-            elif api_config.get('last_n_days'):
-                kwargs['last_n_days'] = api_config['last_n_days']
+            # NOTE: Do NOT use time filters for full historical fetch
+            # Time filters with pagination return same time window on every page
+            # if api_config.get('last_n_hours'):
+            #     kwargs['last_n_hours'] = api_config['last_n_hours']
+            # elif api_config.get('last_n_days'):
+            #     kwargs['last_n_days'] = api_config['last_n_days']
             
             # Add bounding box if enabled
             if api_config.get('use_bbox', False):
@@ -381,7 +427,14 @@ def fetch_sensor_data(config: dict) -> pd.DataFrame:
             df = uo_pyfetch.get_sensor_data(**kwargs)
             
             if isinstance(df, pd.DataFrame) and not df.empty:
-                print(f"uo_pyfetch success: {len(df)} records fetched")
+                original_count = len(df)
+                
+                # Filter by variables if specified (done in-code, not via API)
+                if variables:
+                    df = df[df['Variable'].isin(variables)]
+                    print(f"uo_pyfetch success: {len(df)} records fetched (filtered from {original_count})")
+                else:
+                    print(f"uo_pyfetch success: {len(df)} records fetched")
                 
                 # Save intermediate CSV if configured
                 if config.get('data_source', {}).get('save_intermediate_csv', False):
