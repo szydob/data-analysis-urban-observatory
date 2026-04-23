@@ -5,6 +5,7 @@
 # temporary files
 *.log
 *.tmp
+*.html
 
 # data files
 data/
@@ -15,6 +16,17 @@ intermediate_data/
 # Jupyter Notebook checkpoint files
 .ipynb_checkpoints/
 
+# Streamlit
+.streamlit/secrets.toml
+.streamlit/.cache/
+
+# Generated map files
+sensor_map.html
+measurement_heatmap.html
+cluster_map.html
+*_map.html
+
+# Python
 .venv/
 __pycache__/
 *.pyc
@@ -24,3 +36,7 @@ __pycache__/
 *.swo
 .idea/
 .vscode/
+
+# OS
+.DS_Store
+Thumbs.db
